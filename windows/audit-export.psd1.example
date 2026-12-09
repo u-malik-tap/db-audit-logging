@@ -1,0 +1,26 @@
+@{
+    # Copy to C:\ProgramData\dblogs\audit-export.psd1 on EACH replica and edit.
+    # Command line parameters override these values.
+
+    SqlInstance     = 'localhost\TAPDB'            # LEGACY-SQL-01 may use localhost\TAPDB_01
+    AuditName       = 'TAP_Audit'
+    AuditPath       = ''                           # folder holding the .sqlaudit files; '' = look it up in sys.server_file_audits
+    BookmarkDb      = 'DBA'                        # local DB, NOT part of the availability group
+
+    Bucket          = 'tap-db-audit-logs'
+    HeartbeatBucket = ''                           # '' = "<Bucket>-heartbeat", 'none' disables
+    Prefix          = 'onprem/sqlserver'
+
+    AwsProfile      = 'dblogs'
+    AwsConfigFile   = 'C:\ProgramData\dblogs\aws_config'
+    AwsExe          = 'C:\Program Files\Amazon\AWSCLIV2\aws.exe'
+    HttpsProxy      = ''                           # e.g. 'http://proxy.kw.tap.local:8080'
+
+    StagingDir      = 'C:\ProgramData\dblogs\staging'
+    LogFile         = 'C:\ProgramData\dblogs\export.log'
+
+    MaxRows         = 500000                       # per run
+    InitialFiles    = 2                            # files read when there is no bookmark yet
+    BatchBytes      = 5242880                      # upload at >= 5 MB waiting ...
+    BatchMaxAgeSec  = 240                          # ... or when the oldest waiting file is >= 4 min old
+}

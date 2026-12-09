@@ -1,0 +1,28 @@
+[Unit]
+Description=Ship database audit logs to S3
+Documentation=file:///usr/local/share/doc/db-logs-to-s3/linux-shipper.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=dblogs
+Group=dblogs
+# Read access to the database log directories (adjust: adm, postgres, mongod ...)
+SupplementaryGroups=adm
+Environment=AWS_CONFIG_FILE=/etc/db-logs/aws_config
+Environment=HOME=/var/lib/db-logs-to-s3
+Environment=DBLOGS_CONFIG=/etc/db-logs-to-s3.conf
+ExecStart=/usr/local/bin/db-logs-to-s3.sh
+TimeoutStartSec=300
+
+# Sandboxing: the shipper only reads logs and writes its own state directory.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+ReadWritePaths=/var/lib/db-logs-to-s3
+ReadOnlyPaths=/var/log

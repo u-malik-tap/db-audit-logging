@@ -1,0 +1,11 @@
+[Unit]
+Description=Run the database audit log shipper every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=5s
+Unit=db-logs-to-s3.service
+
+[Install]
+WantedBy=timers.target

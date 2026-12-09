@@ -1,0 +1,25 @@
+# /etc/db-logs-to-s3.conf - sourced by db-logs-to-s3.sh (plain bash).
+# Copy this file, then edit. Anything you leave out keeps the script default.
+
+BUCKET="tap-db-audit-logs"
+# HEARTBEAT_BUCKET="tap-db-audit-logs-heartbeat"   # default is "<BUCKET>-heartbeat"; "none" disables
+PREFIX="onprem"
+PROFILE="dblogs"                                    # profile in AWS_CONFIG_FILE (Roles Anywhere)
+AWS="/usr/local/bin/aws"
+STATE_DIR="/var/lib/db-logs-to-s3"
+# HOST="$(hostname -s)"                             # must match the certificate CN / S3 host folder
+
+# Batching: ship at >= MIN_BYTES pending or when the oldest pending byte is >= MAX_AGE_SEC old.
+# MAX_AGE_SEC must stay well below the 5 minute latency target.
+MIN_BYTES=$((1024 * 1024))
+MAX_AGE_SEC=240
+
+# Never-seen files older than this are skipped with a WARN (protects against shipping old history).
+MAX_NEW_FILE_AGE_HOURS=48
+
+# engine | directory | live-file pattern
+SOURCES=(
+  "postgresql|/var/log/postgresql|postgresql-*.json"      # PG 15+ log_destination=jsonlog, pgaudit enabled
+  "mongodb-audit|/var/log/mongodb|audit.json"             # Percona Server for MongoDB / Enterprise auditLog
+  # "mongodb|/var/log/mongodb|mongod.log"                 # general mongod log: chatty, NOT audit data
+)

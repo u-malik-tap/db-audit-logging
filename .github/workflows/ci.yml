@@ -1,0 +1,27 @@
+name: ci
+on:
+  push:
+  pull_request:
+
+jobs:
+  linux-shipper:
+    runs-on: ubuntu-latest   # GNU userland, same as the production hosts
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y shellcheck bats
+      - run: make lint test-linux
+
+  windows-exporter:
+    runs-on: ubuntu-latest   # PowerShell 7 + Pester; SQL Server and AWS are mocked
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: Install-Module Pester -MinimumVersion 5.5.0 -Force -Scope CurrentUser -SkipPublisherCheck
+      - run: make test-windows
+
+  infra:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - run: make test-infra test-lambda

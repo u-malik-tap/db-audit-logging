@@ -1,0 +1,12 @@
+.terraform/
+*.tfstate
+*.tfstate.*
+.terraform.lock.hcl.bak
+.build/
+*.tfvars.local
+# never commit key material
+*.key
+*.pfx
+*.pem
+ca.crt.srl
+*.srl

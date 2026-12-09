@@ -1,0 +1,18 @@
+# C:\ProgramData\dblogs\aws_config
+# Windows: choose ONE of the two credential_process variants (see docs/roles-anywhere.md).
+# The CN of the certificate must equal %COMPUTERNAME% (the S3 host folder).
+# Replace the <...> placeholders with the outputs of the Terraform stack.
+
+# Variant A - certificate + key as files, protected by NTFS ACLs (SQL Agent service account only).
+# No certificate-store import needed. Simplest.
+[profile dblogs]
+credential_process = "C:\Program Files\AWS\aws_signing_helper.exe" credential-process --certificate C:\ProgramData\dblogs\pki\host.crt --private-key C:\ProgramData\dblogs\pki\host.key --trust-anchor-arn <TRUST_ANCHOR_ARN> --profile-arn <PROFILE_ARN> --role-arn <ROLE_ARN>
+region = eu-west-1
+
+# Variant B - non-exportable key in the Windows certificate store of the account that runs the job.
+# The helper reads the CURRENT USER "MY" store (per the helper README), so the certificate must be
+# imported while logged in as the SQL Agent service account:
+#   certutil -user -p <pfx-password> -importPFX "MY" C:\path\host.pfx
+# [profile dblogs]
+# credential_process = "C:\Program Files\AWS\aws_signing_helper.exe" credential-process --cert-selector Key=x509Subject,Value=CN=<COMPUTERNAME> --trust-anchor-arn <TRUST_ANCHOR_ARN> --profile-arn <PROFILE_ARN> --role-arn <ROLE_ARN>
+# region = eu-west-1
