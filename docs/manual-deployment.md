@@ -1,0 +1,258 @@
+# Manual deployment on one production node (Windows and Linux)
+
+Use this to deploy the shippers by hand on **one** SQL Server node and **one** Linux node, using the
+certificate material DevOps provided. Do the Linux and Windows parts independently.
+
+> **Production warning.** The production bucket uses Object Lock in COMPLIANCE mode (365 days). Everything
+> the shipper uploads is locked for a year and cannot be deleted by anyone. Do not upload test files or
+> experiment against it. The checklists below use the real shipper and real audit data only, and they have
+> dry-run steps (credentials check, manual run of a small source) before anything is scheduled.
+
+## 0. What you need from DevOps (both nodes)
+
+| Item | Example / note |
+|---|---|
+| Host certificate (PEM) | CN **must equal** the host name: `hostname -s` on Linux, `%COMPUTERNAME%` on Windows |
+| Private key (PEM) | called "key" / "signing_key" in the hand-over. See the note below |
+| Chain / intermediates (PEM) | CA certificate(s) that sign the host certificate |
+| Trust anchor ARN, profile ARN, role ARN | Roles Anywhere values |
+| Audit bucket name, heartbeat bucket name, region | `tap-sec-database-audit-logs`, ... |
+| KMS key ARN | the bucket key; the role needs `kms:GenerateDataKey` and `kms:Encrypt` on it |
+| `aws_signing_helper` binary (Linux and Windows) and AWS CLI v2 | download from AWS; verify the published checksum |
+
+Note on "signing_key": I assumed this is the host's **private key** that signs the Roles Anywhere request
+(the helper's `--private-key`). If it is instead the `aws_signing_helper` binary, use it as that binary.
+If you got a `.pfx`/`.p12`, convert it first (`openssl pkcs12 ...`), or use the Windows certificate-store
+variant in `docs/roles-anywhere.md`.
+
+**Check with DevOps before starting** (a wrong role is the most likely reason the first test fails):
+
+- [ ] The shipper role's **trust policy** trusts `rolesanywhere.amazonaws.com` (actions `sts:AssumeRole`,
+      `sts:TagSession`, `sts:SetSourceIdentity`, condition on the trust anchor ARN). The policy document
+      in `docs/roles_and_policies.md` trusted `rds.amazonaws.com`, which will not work for on-prem hosts.
+- [ ] The role can `s3:PutObject` to `onprem/*/<CN>/*` in the audit bucket and to `heartbeat/<CN>.json` in
+      the heartbeat bucket, and use the KMS key. (It needs no read/list/delete rights.)
+- [ ] The audit bucket policy does not deny `PutObject` with SHA256 checksum headers, and has default
+      SSE-KMS encryption. (The shipper sends a SHA256 checksum, which Object Lock requires.)
+- [ ] The certificate CN of this node is in the monitoring `expected_hosts` list (so a silent node alerts).
+- [ ] An alert recipient is subscribed to the SNS topic.
+
+---
+
+## A. Linux node (PostgreSQL and/or MongoDB)
+
+Assumptions: systemd, bash 4+, `gzip`, `coreutils`, root/sudo, outbound HTTPS (443) to S3, STS/Roles Anywhere
+and KMS endpoints (through a proxy if needed, see step 8).
+
+### A1. Prepare the source (audit data must exist before shipping)
+- [ ] **PostgreSQL 15+:** `pgaudit` installed, `shared_preload_libraries = 'pgaudit'`, `log_destination = 'jsonlog'`,
+      `logging_collector = on`, `pgaudit.log = 'ddl, role, write'` (see `docs/linux-shipper.md`).
+      `shared_preload_libraries` needs a **restart**: raise a change request. `CREATE EXTENSION pgaudit;` in each database.
+- [ ] **MongoDB:** audit log enabled (`auditLog.destination: file`, `format: JSON`, `path: /var/log/mongodb/audit.json`).
+      Only Percona Server for MongoDB and MongoDB Enterprise have it. Community has none: leave MongoDB out of `SOURCES`.
+- [ ] Confirm the files exist and contain audit events:
+      `ls -l /var/log/postgresql/postgresql-*.json /var/log/mongodb/audit.json` and `grep -c AUDIT /var/log/postgresql/postgresql-*.json | tail -1`
+- [ ] MongoDB rotation uses `delaycompress` (logrotate) so the rotated file stays readable one more cycle.
+
+### A2. Copy binaries (no package installation)
+- [ ] AWS CLI v2: `unzip awscli-exe-linux-x86_64.zip && sudo ./aws/install` (or `-i ~/aws-cli -b ~/bin` without root).
+      `aws --version`
+- [ ] `aws_signing_helper` to `/usr/local/bin/aws_signing_helper`, `chmod 0755`. `aws_signing_helper version`
+
+### A3. Install the shipper
+From a checkout/copy of this repo on the node:
+- [ ] `sudo ./linux/install.sh` (creates user `dblogs`, `/var/lib/db-logs-to-s3`, `/etc/db-logs`, the script,
+      systemd units; does **not** start the timer)
+- [ ] `id dblogs` shows the user. `ls -l /usr/local/bin/db-logs-to-s3.sh /etc/systemd/system/db-logs-to-s3.*`
+
+### A4. Place the certificate files
+- [ ] Copy the files from DevOps:
+  ```
+  /etc/db-logs/host.crt      certificate
+  /etc/db-logs/host.key      private key (the "signing_key")
+  /etc/db-logs/chain.crt     chain / intermediates
+  ```
+- [ ] Permissions: `sudo chown root:dblogs /etc/db-logs/* && sudo chmod 0640 /etc/db-logs/host.key /etc/db-logs/host.crt /etc/db-logs/chain.crt`
+- [ ] The key matches the certificate (the two hashes must be equal):
+  ```
+  openssl x509 -in /etc/db-logs/host.crt -noout -pubkey | openssl sha256
+  openssl pkey -in /etc/db-logs/host.key -pubout | openssl sha256
+  ```
+- [ ] CN equals the host name: `openssl x509 -in /etc/db-logs/host.crt -noout -subject` vs `hostname -s`
+- [ ] Not expired: `openssl x509 -in /etc/db-logs/host.crt -noout -enddate`; note the date for the rotation calendar
+- [ ] The chain verifies: `openssl verify -CAfile /etc/db-logs/chain.crt /etc/db-logs/host.crt` prints `OK`
+- [ ] Key is PEM (`-----BEGIN PRIVATE KEY-----` or `... EC PRIVATE KEY`). If it is encrypted, the helper needs its password option (`--pkcs8-password`): ask DevOps for an unencrypted PKCS#8 key protected by file permissions instead.
+
+### A5. Configure AWS
+- [ ] `sudo install -m 0640 -o root -g dblogs linux/aws_config.example /etc/db-logs/aws_config`, then edit:
+      `<TRUST_ANCHOR_ARN>`, `<PROFILE_ARN>`, `<ROLE_ARN>`, region. If the chain must be supplied explicitly,
+      add `--intermediates /etc/db-logs/chain.crt` to the `credential_process` line.
+      (I did not verify that flag name: confirm with `aws_signing_helper credential-process --help`.)
+- [ ] **Credential test as the service user** (no S3 write yet):
+  ```
+  sudo -u dblogs env AWS_CONFIG_FILE=/etc/db-logs/aws_config aws sts get-caller-identity --profile dblogs
+  ```
+  Expected: an assumed-role ARN for the shipper role.
+  - `AccessDenied` / `not authorized to perform sts:AssumeRole` or `TagSession`: the role trust policy (see section 0).
+  - `certificate ... not trusted` / `unable to verify`: wrong chain or wrong trust anchor.
+  - connection errors: proxy/firewall (step A8).
+
+### A6. Configure the shipper
+- [ ] `sudoedit /etc/db-logs-to-s3.conf`: `BUCKET`, `HEARTBEAT_BUCKET` (default `<BUCKET>-heartbeat`), `PROFILE=dblogs`,
+      `AWS=/usr/local/bin/aws` (use the real path: `command -v aws`), `HOST` (leave unset: default is `hostname -s`,
+      which must equal the certificate CN), `SOURCES` (only the sources that exist on this node).
+- [ ] Optional `SSE_KMS_KEY_ID="<kms-key-arn>"` if the bucket does not apply KMS by default.
+- [ ] `dblogs` can read the logs: `sudo -u dblogs head -c 200 /var/log/postgresql/postgresql-*.json`. If denied, add the
+      right group in `SupplementaryGroups=` of the unit (`adm`, `postgres`, `mongod`) or use `setfacl`, then `systemctl daemon-reload`.
+- [ ] Heads up: on the first run the shipper uploads the **whole current file from offset 0** (history in that file included).
+      Files older than `MAX_NEW_FILE_AGE_HOURS` (48 h) that it has never seen are skipped with a WARN. All of it will be locked for 365 days.
+      That is normally what SecOps wants. If not, decide before step A7.
+
+### A7. First run by hand (watch it)
+- [ ] `sudo -u dblogs env AWS_CONFIG_FILE=/etc/db-logs/aws_config DBLOGS_CONFIG=/etc/db-logs-to-s3.conf /usr/local/bin/db-logs-to-s3.sh`
+- [ ] Output ends with `host=<name> chunks=N bytes=... failed=0 warnings=0` and the exit code is 0 (`echo $?`).
+- [ ] State exists: `sudo ls -l /var/lib/db-logs-to-s3` (one `<engine>__<inode>` file per log file).
+- [ ] Ask DevOps/SecOps to confirm in S3 (the shipper role cannot list): `onprem/<engine>/<host>/<YYYY>/<MM>/<dd>/<HH>/...gz`
+      exists, encrypted with the KMS key, with the expected size, and `heartbeat/<host>.json` exists in the heartbeat bucket.
+- [ ] Run it a second time: `chunks=0` (nothing duplicated). Add a line to the log (or wait), run again: only new bytes ship.
+
+### A8. Proxy / firewall (only if step A5 or A7 fails with network errors)
+- [ ] Allow 443 outbound to: `s3.<region>.amazonaws.com`, `sts` is not needed for Roles Anywhere but
+      `rolesanywhere.<region>.amazonaws.com` and `kms.<region>.amazonaws.com` are.
+- [ ] Proxy: add `Environment=HTTPS_PROXY=http://proxy:8080` and `Environment=NO_PROXY=...` to the systemd unit (and use `env` in manual tests).
+
+### A9. Enable scheduling
+- [ ] `sudo ./linux/install.sh --enable`
+- [ ] `systemctl list-timers db-logs-to-s3.timer` shows the next run; `journalctl -u db-logs-to-s3 -n 30` shows `failed=0`.
+- [ ] After 5 minutes: new audit lines appear in S3 (latency <= 5 min), heartbeat object is refreshed (ask DevOps to check `LastModified`).
+- [ ] Remove the **old** script/cron job if one exists (`/etc/cron.d/db-logs-to-s3`), so two shippers never run.
+
+### A10. Rollback
+- [ ] `sudo systemctl disable --now db-logs-to-s3.timer`. Nothing local is deleted. Uploaded objects stay (locked).
+      Re-enabling continues from the saved offsets.
+
+### A11. Sign-off
+- [ ] Certificate expiry date recorded, reminder 30 days before.
+- [ ] DevOps confirmed the node is healthy in the monitoring (no SILENT/FAILING alert for 30 min).
+- [ ] Silent-host test: `systemctl stop db-logs-to-s3.timer` for ~20 minutes, confirm the alert arrives, start it again.
+
+---
+
+## B. Windows node (SQL Server, Always On)
+
+Assumptions: Windows Server with SQL Server and SQL Agent, PowerShell 5.1, admin rights, outbound HTTPS.
+Do this on **each** AG replica separately (the audit and the job are per instance). Replace `KW\sql_service`
+with the real SQL Agent service account.
+
+### B1. Confirm the audit exists
+- [ ] Run `windows/sql/01-audit-setup.sql` (edit `@AuditPath`) **only if** `TAP_Audit` does not exist:
+      `SELECT name FROM sys.server_audits;`
+- [ ] The audit is started and writing: `SELECT status_desc, audit_file_path FROM sys.dm_server_audit_status;`
+      `STARTED`, and `.sqlaudit` files exist in that folder (rollover 1 GB; `MAX_ROLLOVER_FILES` high enough).
+- [ ] Note the SQL Server version: `SELECT SERVERPROPERTY('ProductMajorVersion')` (decides the permission: 16+ = `VIEW SERVER SECURITY AUDIT`, older = `CONTROL SERVER`).
+- [ ] Change request raised if the server audit setup is new (it affects production performance, review action groups with SecOps).
+
+### B2. Copy binaries (no installer for the helper)
+- [ ] AWS CLI v2 MSI installed: `& "C:\Program Files\Amazon\AWSCLIV2\aws.exe" --version`
+- [ ] `aws_signing_helper.exe` copied to `C:\Program Files\AWS\aws_signing_helper.exe`; verify the checksum and run `& "...\aws_signing_helper.exe" version`
+
+### B3. Create folders and set permissions
+- [ ] ```powershell
+  New-Item -ItemType Directory -Force C:\Scripts, C:\ProgramData\dblogs, C:\ProgramData\dblogs\pki | Out-Null
+  icacls C:\ProgramData\dblogs /inheritance:r /grant "Administrators:(OI)(CI)F" "SYSTEM:(OI)(CI)F" "KW\sql_service:(OI)(CI)M"
+  ```
+- [ ] The key folder is tighter still: `icacls C:\ProgramData\dblogs\pki /inheritance:r /grant "Administrators:(OI)(CI)F" "SYSTEM:(OI)(CI)F" "KW\sql_service:(OI)(CI)R"`
+
+### B4. Place the certificate files
+- [ ] Copy from DevOps (over a secure channel, never email):
+  ```
+  C:\ProgramData\dblogs\pki\host.crt      certificate
+  C:\ProgramData\dblogs\pki\host.key      private key (the "signing_key")
+  C:\ProgramData\dblogs\pki\chain.crt     chain / intermediates
+  ```
+- [ ] CN equals `%COMPUTERNAME%` (upper case): `certutil -dump C:\ProgramData\dblogs\pki\host.crt | findstr /i "Subject: NotAfter"`
+- [ ] Not expired (`NotAfter`); record the date for the rotation calendar.
+- [ ] Chain valid: `certutil -verify -urlfetch C:\ProgramData\dblogs\pki\host.crt` (a private CA may report
+      "revocation offline": acceptable only if DevOps confirms there is no CRL).
+- [ ] Key and certificate belong together (ask DevOps for the check, or run the same openssl commands as A4 on a machine that has openssl).
+- [ ] The key file is PEM. If DevOps gave a `.pfx`, use the certificate-store variant in `windows/aws_config.example` (Variant B) and import it as the service account.
+
+### B5. Configure AWS
+- [ ] Copy `windows/aws_config.example` to `C:\ProgramData\dblogs\aws_config`, use **Variant A** (files), fill in
+      `<TRUST_ANCHOR_ARN>`, `<PROFILE_ARN>`, `<ROLE_ARN>`, region. If the chain must be passed explicitly, add
+      `--intermediates C:\ProgramData\dblogs\pki\chain.crt` (flag name not verified: check `aws_signing_helper.exe credential-process --help`).
+- [ ] **Credential test as the SQL Agent account** (it must be this account, because the key ACL only allows it):
+  ```
+  runas /user:KW\sql_service "cmd /k set AWS_CONFIG_FILE=C:\ProgramData\dblogs\aws_config && \"C:\Program Files\Amazon\AWSCLIV2\aws.exe\" sts get-caller-identity --profile dblogs"
+  ```
+  If `runas` is not allowed for that account, test inside SQL Agent instead: create a temporary CmdExec job
+  with the same command, run it once, read its output from the job history, delete the job.
+  Expected: an assumed-role ARN. Errors: see A5 (trust policy / chain / network).
+- [ ] If a proxy is needed, set `HttpsProxy` in the config file in step B6.
+
+### B6. Install the exporter and its config
+- [ ] Copy `windows/Export-SqlAuditToS3.ps1` to `C:\Scripts\`
+- [ ] Copy `windows/audit-export.psd1.example` to `C:\ProgramData\dblogs\audit-export.psd1` and edit:
+      `SqlInstance` (this replica, e.g. `localhost\TAPDB` / `localhost\TAPDB_01`), `AuditName`, `AuditPath` (leave empty to read it from SQL Server),
+      `Bucket`, `HeartbeatBucket`, `AwsProfile=dblogs`, `AwsConfigFile`, `AwsExe`, `HttpsProxy`.
+- [ ] Decide how much history to start with: `InitialFiles = 2` reads the last two audit files (up to ~2 x 1 GB).
+      All of it will be locked in S3 for 365 days. Use `1` for less, then adjust.
+- [ ] Set `MaxRows` if you want to cap each run (default 500000); a large backlog drains over several runs.
+- [ ] Unblock if the file came from a download: `Unblock-File C:\Scripts\Export-SqlAuditToS3.ps1`
+
+### B7. Permissions and bookmark database
+- [ ] Run `windows/sql/02-exporter-login-and-job.sql` in SQLCMD mode with `ExporterAccount=KW\sql_service`,
+      `ScriptPath`, `ConfigPath`. It creates the local `[DBA]` database (**not** in the AG), the grants, and the SQL Agent job.
+- [ ] **Immediately disable the job** until the manual test passes:
+      `EXEC msdb.dbo.sp_update_job @job_name = N'DBA - Audit export to S3', @enabled = 0;`
+- [ ] On SQL Server 2019 or older the script grants `CONTROL SERVER`: get security approval first.
+- [ ] `DBA` is a local database that is **not** in the availability group: `SELECT name FROM sys.availability_databases_cluster;` must not list it.
+
+### B8. First run by hand (watch it)
+- [ ] As the service account (same `runas` approach as B5), or via a one-off run of the job step:
+  ```
+  powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\Scripts\Export-SqlAuditToS3.ps1 -ConfigFile C:\ProgramData\dblogs\audit-export.psd1
+  ```
+  (SQL Agent runs PowerShell 5.1; the script was tested on PowerShell 7 with mocks, so this run is the real compatibility test.)
+- [ ] Exit code 0; `Get-Content C:\ProgramData\dblogs\export.log -Tail 30` shows `exported N events`, `uploaded s3://...`, and `done failed=False`.
+- [ ] Expected warning on the first run: `no bookmark - reading only the last N of M audit file(s)`. Anything else with `WARNING` or `ERROR` must be understood first.
+- [ ] Bookmark exists: `SELECT * FROM DBA.dbo.audit_export_bookmark;`
+- [ ] Outbox is empty after success: `Get-ChildItem C:\ProgramData\dblogs\staging -Recurse -File` (only `.last_success`).
+- [ ] Ask DevOps/SecOps to confirm in S3: `onprem/sqlserver/<COMPUTERNAME>/<YYYY>/<MM>/<dd>/<HH>/<host>_<instance>_<stamp>.jsonl.gz`,
+      readable JSON lines (decompress one and check `event_time`, `action_name`, `server_principal_name`, `ag_role`),
+      and `heartbeat/<COMPUTERNAME>.json` in the heartbeat bucket.
+- [ ] Run it again: `exported 0` or only new events (no repeats).
+
+### B9. Enable scheduling
+- [ ] `EXEC msdb.dbo.sp_update_job @job_name = N'DBA - Audit export to S3', @enabled = 1;`
+- [ ] The job runs every minute and shows success in the history (`SELECT TOP 10 * FROM msdb.dbo.sysjobhistory ... ORDER BY run_date DESC`).
+- [ ] After 5 minutes: new events in S3 (latency <= 5 min), heartbeat refreshed.
+- [ ] Remove or disable the **old** export job/script if one exists, so two exporters never run against the same bookmark.
+
+### B10. Rollback
+- [ ] `EXEC msdb.dbo.sp_update_job @job_name = N'DBA - Audit export to S3', @enabled = 0;`
+      The bookmark and outbox are kept; re-enabling continues where it stopped. Audit files stay on disk.
+      Do **not** let the audit files fill the disk: keep `MAX_ROLLOVER_FILES` x 1 GB within the free space of the audit drive.
+
+### B11. Sign-off
+- [ ] Certificate expiry date recorded, reminder 30 days before.
+- [ ] No SILENT/FAILING/GAP alert for this host for 30 minutes.
+- [ ] Silent-host test: disable the job for ~20 minutes, confirm the alert, enable it again.
+- [ ] Repeat B1 to B11 for the other replica(s) (own certificate with its own CN, own `SqlInstance`).
+
+---
+
+## C. Quick troubleshooting
+
+| Symptom | Likely cause |
+|---|---|
+| `sts get-caller-identity` AccessDenied / not authorized to `TagSession` | role trust policy is not the Roles Anywhere one (section 0) |
+| unable to verify certificate / invalid certificate | chain missing or wrong CA in the trust anchor; certificate expired |
+| `AccessDenied` on `PutObject` | host name does not equal the certificate CN (the policy scopes by CN), or KMS permission missing |
+| `Checksum`/`Content-MD5` error on Object Lock bucket | an older AWS CLI or a proxy stripping headers: use AWS CLI v2 |
+| Linux WARN `tracked file vanished with N unshipped bytes` | log rotation compresses/moves too early (`delaycompress`) |
+| Windows `GAP` in log/heartbeat | audit file rolled over before it was read: raise `MAX_ROLLOVER_FILES`, find why the job was down |
+| Heartbeat missing but data present | heartbeat bucket name/permission wrong (data and heartbeat use different buckets) |
+
+## D. Evidence to keep for the change record
+- [ ] Command output of `get-caller-identity` (role ARN), the first-run log, the S3 object keys (from DevOps), certificate subject and expiry, the rollback owner.
