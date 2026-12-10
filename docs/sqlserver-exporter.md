@@ -54,7 +54,7 @@ With no bookmark yet, only the last `InitialFiles` (2) files are read, with a wa
    C:\ProgramData\dblogs\audit-export.psd1     (from windows/audit-export.psd1.example)
    C:\ProgramData\dblogs\aws_config            (from windows/aws_config.example; see docs/roles-anywhere.md)
    C:\Program Files\Amazon\AWSCLIV2\aws.exe
-   C:\Program Files\AWS\aws_signing_helper.exe  (single exe, copy only)
+   C:\Program Files\Amazon\aws_signing_helper.exe  (single exe, copy only)
    ```
    Give the SQL Agent service account (`KW\sql_service`) Modify rights on `C:\ProgramData\dblogs`.
 3. **Login, permissions and job:** run `windows/sql/02-exporter-login-and-job.sql` (SQLCMD mode).

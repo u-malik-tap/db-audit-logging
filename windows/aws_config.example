@@ -3,10 +3,13 @@
 # The CN of the certificate must equal %COMPUTERNAME% (the S3 host folder).
 # Replace the <...> placeholders with the outputs of the Terraform stack.
 
-# Variant A - certificate + key as files, protected by NTFS ACLs (SQL Agent service account only).
+# Variant A - certificate + key as files in C:\ProgramData\AWS\certs, protected by NTFS ACLs (sql_service / SQL Agent account only).
+# File names as delivered by DevOps: certificate.pem, private_key.pem, certificate_chain.pem (chain only if needed).
+# Key = unencrypted PKCS#8, or encrypted PKCS#8 with --pkcs8-password <passphrase> appended below
+# (then protect this file like the key). See docs/manual-deployment.md, "Encrypted private key".
 # No certificate-store import needed. Simplest.
 [profile dblogs]
-credential_process = "C:\Program Files\AWS\aws_signing_helper.exe" credential-process --certificate C:\ProgramData\dblogs\pki\host.crt --private-key C:\ProgramData\dblogs\pki\host.key --trust-anchor-arn <TRUST_ANCHOR_ARN> --profile-arn <PROFILE_ARN> --role-arn <ROLE_ARN>
+credential_process = "C:\Program Files\Amazon\aws_signing_helper.exe" credential-process --certificate C:\ProgramData\AWS\certs\certificate.pem --private-key C:\ProgramData\AWS\certs\private_key.pem --trust-anchor-arn <TRUST_ANCHOR_ARN> --profile-arn <PROFILE_ARN> --role-arn <ROLE_ARN>
 region = eu-west-1
 
 # Variant B - non-exportable key in the Windows certificate store of the account that runs the job.
@@ -14,5 +17,5 @@ region = eu-west-1
 # imported while logged in as the SQL Agent service account:
 #   certutil -user -p <pfx-password> -importPFX "MY" C:\path\host.pfx
 # [profile dblogs]
-# credential_process = "C:\Program Files\AWS\aws_signing_helper.exe" credential-process --cert-selector Key=x509Subject,Value=CN=<COMPUTERNAME> --trust-anchor-arn <TRUST_ANCHOR_ARN> --profile-arn <PROFILE_ARN> --role-arn <ROLE_ARN>
+# credential_process = "C:\Program Files\Amazon\aws_signing_helper.exe" credential-process --cert-selector Key=x509Subject,Value=CN=<COMPUTERNAME> --trust-anchor-arn <TRUST_ANCHOR_ARN> --profile-arn <PROFILE_ARN> --role-arn <ROLE_ARN>
 # region = eu-west-1

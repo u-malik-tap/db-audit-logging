@@ -44,7 +44,7 @@ The monitoring module raises an alert when a host is silent, failing, or has a b
 sudo ./linux/install.sh                       # user, dirs, script, units (timer not started)
 sudoedit /etc/db-logs-to-s3.conf              # BUCKET, SOURCES ...
 sudo install -m 0640 -o root -g dblogs linux/aws_config.example /etc/db-logs/aws_config   # then fill the ARNs
-# certificate + key from docs/roles-anywhere.md: /etc/db-logs/host.crt, /etc/db-logs/host.key (root:dblogs 0640)
+# certificate + key from docs/roles-anywhere.md: /etc/db-logs/certificate.pem, /etc/db-logs/private_key.pem (root:dblogs 0640)
 sudo -u dblogs env AWS_CONFIG_FILE=/etc/db-logs/aws_config /usr/local/bin/db-logs-to-s3.sh   # first run by hand
 sudo ./linux/install.sh --enable
 journalctl -u db-logs-to-s3 -n 50

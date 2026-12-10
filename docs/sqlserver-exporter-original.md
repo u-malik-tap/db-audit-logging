@@ -23,7 +23,7 @@ Setup, on each server (LEGACY-SQL-01 and -02)
 C:\Scripts\Export-SqlAuditToS3.ps1
 C:\ProgramData\dblogs\aws_config
 C:\Program Files\Amazon\AWSCLIV2\aws.exe        (AWS CLI v2 installer)
-C:\Program Files\AWS\aws_signing_helper.exe     (IAM Roles Anywhere signing 
+C:\Program Files\Amazon\aws_signing_helper.exe     (IAM Roles Anywhere signing 
 helper)
 ```
 Give KW\sql_service (the SQL Agent account) modify rights on C:\ProgramData\dblogs.
@@ -32,7 +32,7 @@ Give KW\sql_service (the SQL Agent account) modify rights on C:\ProgramData\dblo
 
 ```ini
 [profile dblogs]
-credential_process = "C:\Program Files\AWS\aws_signing_helper.exe" credential-process --cert-selector "Key=x509Subject,Value=CN=LEGACY-SQL-02" --system-store-name MY --trust-anchor-arn <trust-anchor-arn> --profile-arn <profile-arn> --role-arn <role-arn>
+credential_process = "C:\Program Files\Amazon\aws_signing_helper.exe" credential-process --cert-selector "Key=x509Subject,Value=CN=LEGACY-SQL-02" --system-store-name MY --trust-anchor-arn <trust-anchor-arn> --profile-arn <profile-arn> --role-arn <role-arn>
 region = eu-west-1
 ```
 

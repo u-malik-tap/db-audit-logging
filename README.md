@@ -28,6 +28,7 @@ MongoDB audit log    --> db-logs-to-s3.sh                           /        |->
 1. `docs/runbook.md` - environments, pilot checklist, production cut-over, operations.
 2. `docs/roles-anywhere.md` - CA, host certificates, `aws_config`.
 3. `docs/linux-shipper.md`, `docs/sqlserver-exporter.md` - install and behaviour.
+4. `docs/manual-deployment.md` - one-node manual deployment checklists; `docs/new-account-todo.md` - when a new account runs the script.
 
 ## Development
 

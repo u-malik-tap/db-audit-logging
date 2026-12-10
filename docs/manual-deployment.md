@@ -22,7 +22,7 @@ certificate material DevOps provided. Do the Linux and Windows parts independent
 
 ### Encrypted private key (you have the key and its passphrase)
 
-`aws_signing_helper` accepts the key in these forms. Check which one you have with `head -1 host.key`:
+`aws_signing_helper` accepts the key in these forms. Check which one you have with `head -1 private_key.pem`:
 
 | First line | Meaning | What to do |
 |---|---|---|
@@ -37,10 +37,10 @@ passphrase. Choose one option and agree it with security:
    The passphrase is typed once and never stored on the node. Run on the node as root/admin, then delete the
    encrypted original (keep it in the vault):
    ```
-   openssl pkcs8 -topk8 -nocrypt -in host.key.enc -out host.key      # asks for the passphrase
+   openssl pkcs8 -topk8 -nocrypt -in private_key.enc.pem -out private_key.pem      # asks for the passphrase
    ```
-   Keep `host.key` readable only by the service account (steps A4 / B4). On Windows without openssl, do this on
-   any machine that has it and transfer `host.key` securely.
+   Keep `private_key.pem` readable only by the service account (steps A4 / B4). On Windows without openssl, do this on
+   any machine that has it and transfer `private_key.pem` securely.
 2. **Keep the key encrypted and give the helper the passphrase.** Append `--pkcs8-password <passphrase>` to the
    `credential_process` line of `aws_config`. Downsides: the passphrase sits in plain text in `aws_config` (so
    that file is as sensitive as the key, with little real gain), and it is visible in the process list while the
@@ -93,25 +93,25 @@ From a checkout/copy of this repo on the node:
 ### A4. Place the certificate files
 - [ ] Copy the files from DevOps:
   ```
-  /etc/db-logs/host.crt      certificate
-  /etc/db-logs/host.key      private key (unencrypted PKCS#8 after option 1 in section 0)
-  /etc/db-logs/chain.crt     chain / intermediates
+  /etc/db-logs/certificate.pem      certificate
+  /etc/db-logs/private_key.pem      private key (unencrypted PKCS#8 after option 1 in section 0)
+  /etc/db-logs/certificate_chain.pem     chain / intermediates
   ```
-- [ ] Permissions: `sudo chown root:dblogs /etc/db-logs/* && sudo chmod 0640 /etc/db-logs/host.key /etc/db-logs/host.crt /etc/db-logs/chain.crt`
+- [ ] Permissions: `sudo chown root:dblogs /etc/db-logs/* && sudo chmod 0640 /etc/db-logs/private_key.pem /etc/db-logs/certificate.pem /etc/db-logs/certificate_chain.pem`
 - [ ] The key matches the certificate (the two hashes must be equal):
   ```
-  openssl x509 -in /etc/db-logs/host.crt -noout -pubkey | openssl sha256
-  openssl pkey -in /etc/db-logs/host.key -pubout | openssl sha256
+  openssl x509 -in /etc/db-logs/certificate.pem -noout -pubkey | openssl sha256
+  openssl pkey -in /etc/db-logs/private_key.pem -pubout | openssl sha256
   ```
-- [ ] CN equals the host name: `openssl x509 -in /etc/db-logs/host.crt -noout -subject` vs `hostname -s`
-- [ ] Not expired: `openssl x509 -in /etc/db-logs/host.crt -noout -enddate`; note the date for the rotation calendar
-- [ ] The chain verifies: `openssl verify -CAfile /etc/db-logs/chain.crt /etc/db-logs/host.crt` prints `OK`
-- [ ] Key format handled as described in "Encrypted private key" (section 0). After decrypting, `head -1 /etc/db-logs/host.key` shows `-----BEGIN PRIVATE KEY-----` and the encrypted original is removed from the node. With option 2, the openssl hash check above needs `-passin`.
+- [ ] CN equals the host name: `openssl x509 -in /etc/db-logs/certificate.pem -noout -subject` vs `hostname -s`
+- [ ] Not expired: `openssl x509 -in /etc/db-logs/certificate.pem -noout -enddate`; note the date for the rotation calendar
+- [ ] The chain verifies: `openssl verify -CAfile /etc/db-logs/certificate_chain.pem /etc/db-logs/certificate.pem` prints `OK`
+- [ ] Key format handled as described in "Encrypted private key" (section 0). After decrypting, `head -1 /etc/db-logs/private_key.pem` shows `-----BEGIN PRIVATE KEY-----` and the encrypted original is removed from the node. With option 2, the openssl hash check above needs `-passin`.
 
 ### A5. Configure AWS
 - [ ] `sudo install -m 0640 -o root -g dblogs linux/aws_config.example /etc/db-logs/aws_config`, then edit:
       `<TRUST_ANCHOR_ARN>`, `<PROFILE_ARN>`, `<ROLE_ARN>`, region. If the chain must be supplied explicitly,
-      add `--intermediates /etc/db-logs/chain.crt` to the `credential_process` line.
+      add `--intermediates /etc/db-logs/certificate_chain.pem` to the `credential_process` line.
       (I did not verify that flag name: confirm with `aws_signing_helper credential-process --help`.)
 - [ ] **Credential test as the service user** (no S3 write yet):
   ```
@@ -166,8 +166,18 @@ From a checkout/copy of this repo on the node:
 ## B. Windows node (SQL Server, Always On)
 
 Assumptions: Windows Server with SQL Server and SQL Agent, PowerShell 5.1, admin rights, outbound HTTPS.
-Do this on **each** AG replica separately (the audit and the job are per instance). Replace `KW\sql_service`
-with the real SQL Agent service account.
+Do this on **each** AG replica separately (the audit and the job are per instance).
+
+Accounts: the dedicated account `sql_service` (written `KW\sql_service` below; use the real domain/computer
+prefix) is used to deploy and to run the exporter by hand on this first node. The scheduled job runs as the
+**SQL Agent service account** (or a proxy), and that account must be able to read the certificate folder:
+
+- [ ] Confirm which account the SQL Agent service runs as: `Get-CimInstance Win32_Service -Filter "Name like 'SQLAgent%'" | Select Name, StartName`.
+      If it is `sql_service`, nothing more to do. If it is another account, grant that account read access to
+      `C:\ProgramData\AWS\certs` in B4 (in addition to `sql_service`), or give the CmdExec job step a proxy
+      (credential `sql_service`).
+- [ ] `sql_service` has local admin (or equivalent) rights for this deployment (copy files, `icacls`, create the job).
+      Remove the extra rights afterwards if they are not needed to run it.
 
 ### B1. Confirm the audit exists
 - [ ] Run `windows/sql/01-audit-setup.sql` (edit `@AuditPath`) **only if** `TAP_Audit` does not exist:
@@ -179,40 +189,53 @@ with the real SQL Agent service account.
 
 ### B2. Copy binaries (no installer for the helper)
 - [ ] AWS CLI v2 MSI installed: `& "C:\Program Files\Amazon\AWSCLIV2\aws.exe" --version`
-- [ ] `aws_signing_helper.exe` copied to `C:\Program Files\AWS\aws_signing_helper.exe`; verify the checksum and run `& "...\aws_signing_helper.exe" version`
+- [ ] `aws_signing_helper.exe` copied to `C:\Program Files\Amazon\aws_signing_helper.exe`; verify the checksum and run `& "...\aws_signing_helper.exe" version`
 
 ### B3. Create folders and set permissions
 - [ ] ```powershell
-  New-Item -ItemType Directory -Force C:\Scripts, C:\ProgramData\dblogs, C:\ProgramData\dblogs\pki | Out-Null
+  New-Item -ItemType Directory -Force C:\Scripts, C:\ProgramData\dblogs, C:\ProgramData\AWS\certs | Out-Null
   icacls C:\ProgramData\dblogs /inheritance:r /grant "Administrators:(OI)(CI)F" "SYSTEM:(OI)(CI)F" "KW\sql_service:(OI)(CI)M"
   ```
-- [ ] The key folder is tighter still: `icacls C:\ProgramData\dblogs\pki /inheritance:r /grant "Administrators:(OI)(CI)F" "SYSTEM:(OI)(CI)F" "KW\sql_service:(OI)(CI)R"`
+- [ ] **Lock down the certificate folder before the key is placed in it.** `C:\ProgramData` is readable by every local
+      user by default, and a new subfolder inherits that. Remove the inheritance and grant only what is needed:
+  ```powershell
+  icacls C:\ProgramData\AWS /inheritance:r /grant "Administrators:(OI)(CI)F" "SYSTEM:(OI)(CI)F"
+  icacls C:\ProgramData\AWS\certs /inheritance:r /grant "Administrators:(OI)(CI)F" "SYSTEM:(OI)(CI)F" "KW\sql_service:(OI)(CI)R"
+  icacls C:\ProgramData\AWS /T       # verify: no Users, Authenticated Users or Everyone entries anywhere
+  ```
+  If the SQL Agent runs as another account, add `"<AgentAccount>:(OI)(CI)R"` to the `certs` line.
 
-### B4. Place the certificate files
-- [ ] Copy from DevOps (over a secure channel, never email):
+### B4. Place and check the certificate files
+Copy the three files from DevOps (over a secure channel, never email) into `C:\ProgramData\AWS\certs\`:
+
   ```
-  C:\ProgramData\dblogs\pki\host.crt      certificate
-  C:\ProgramData\dblogs\pki\host.key      private key (unencrypted PKCS#8 after option 1 in section 0)
-  C:\ProgramData\dblogs\pki\chain.crt     chain / intermediates
+  certificate.pem          certificate
+  private_key.pem          private key (unencrypted PKCS#8 after option 1 in section 0)
+  certificate_chain.pem    chain / intermediates
   ```
-- [ ] CN equals `%COMPUTERNAME%` (upper case): `certutil -dump C:\ProgramData\dblogs\pki\host.crt | findstr /i "Subject: NotAfter"`
+
+- [ ] The folder ACL from B3 still holds after copying: `icacls C:\ProgramData\AWS\certs /T` shows only Administrators, SYSTEM,
+      `sql_service` (read) and, if needed, the Agent account. If the files were copied with their own permissions, re-run the `certs` line of B3 with `/T`.
+- [ ] No other copies of the key or its passphrase exist (Downloads, desktop, email, temp folders, shares, the previous `C:\Users\sql_service\Documents\AWS` folder). Delete them after confirming the files here work.
+- [ ] CN equals `%COMPUTERNAME%` (upper case): `certutil -dump C:\ProgramData\AWS\certs\certificate.pem | findstr /i "Subject: NotAfter"`
 - [ ] Not expired (`NotAfter`); record the date for the rotation calendar.
-- [ ] Chain valid: `certutil -verify -urlfetch C:\ProgramData\dblogs\pki\host.crt` (a private CA may report
+- [ ] Chain valid: `certutil -verify -urlfetch C:\ProgramData\AWS\certs\certificate.pem` (a private CA may report
       "revocation offline": acceptable only if DevOps confirms there is no CRL).
 - [ ] Key and certificate belong together (ask DevOps for the check, or run the same openssl commands as A4 on a machine that has openssl).
-- [ ] The key is handled as described in "Encrypted private key" (section 0): decrypted to an unencrypted PKCS#8 key (on a machine with openssl), or `--pkcs8-password` in `aws_config`. The encrypted original and any copy in Downloads/temp folders are deleted afterwards. For a `.pfx`, use the certificate-store variant (`windows/aws_config.example`, Variant B) and import it as the service account.
+- [ ] The key is handled as described in "Encrypted private key" (section 0): decrypted to an unencrypted PKCS#8 key (on a machine with openssl), or `--pkcs8-password` in `aws_config`. The encrypted original is deleted afterwards. For a `.pfx`, use the certificate-store variant (`windows/aws_config.example`, Variant B) and import it as the service account.
 
 ### B5. Configure AWS
 - [ ] Copy `windows/aws_config.example` to `C:\ProgramData\dblogs\aws_config`, use **Variant A** (files), fill in
       `<TRUST_ANCHOR_ARN>`, `<PROFILE_ARN>`, `<ROLE_ARN>`, region. If the chain must be passed explicitly, add
-      `--intermediates C:\ProgramData\dblogs\pki\chain.crt` (flag name not verified: check `aws_signing_helper.exe credential-process --help`).
-- [ ] **Credential test as the SQL Agent account** (it must be this account, because the key ACL only allows it):
+      `--intermediates C:\ProgramData\AWS\certs\certificate_chain.pem` (flag name not verified: check `aws_signing_helper.exe credential-process --help`).
+- [ ] **Credential test as `sql_service`** (sign in as `sql_service`, open `cmd`):
   ```
-  runas /user:KW\sql_service "cmd /k set AWS_CONFIG_FILE=C:\ProgramData\dblogs\aws_config && \"C:\Program Files\Amazon\AWSCLIV2\aws.exe\" sts get-caller-identity --profile dblogs"
+  set AWS_CONFIG_FILE=C:\ProgramData\dblogs\aws_config
+  "C:\Program Files\Amazon\AWSCLIV2\aws.exe" sts get-caller-identity --profile dblogs
   ```
-  If `runas` is not allowed for that account, test inside SQL Agent instead: create a temporary CmdExec job
-  with the same command, run it once, read its output from the job history, delete the job.
   Expected: an assumed-role ARN. Errors: see A5 (trust policy / chain / network).
+  If the job will run under a different account or proxy, repeat this test **as that account** (for example with
+  `runas /user:<account> "cmd /k ..."`, or a temporary CmdExec job whose output you read in the job history).
 - [ ] If a proxy is needed, set `HttpsProxy` in the config file in step B6.
 
 ### B6. Install the exporter and its config
@@ -234,7 +257,7 @@ with the real SQL Agent service account.
 - [ ] `DBA` is a local database that is **not** in the availability group: `SELECT name FROM sys.availability_databases_cluster;` must not list it.
 
 ### B8. First run by hand (watch it)
-- [ ] As the service account (same `runas` approach as B5), or via a one-off run of the job step:
+- [ ] Signed in as `sql_service` (cmd or PowerShell), once manually:
   ```
   powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\Scripts\Export-SqlAuditToS3.ps1 -ConfigFile C:\ProgramData\dblogs\audit-export.psd1
   ```
@@ -282,3 +305,6 @@ with the real SQL Agent service account.
 
 ## D. Evidence to keep for the change record
 - [ ] Command output of `get-caller-identity` (role ARN), the first-run log, the S3 object keys (from DevOps), certificate subject and expiry, the rollback owner.
+
+## E. Changing the account that runs the shipper
+See `docs/new-account-todo.md` (Windows and Linux checklists for a new service account).

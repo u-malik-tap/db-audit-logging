@@ -17,8 +17,8 @@ A host can only write under its own name. The shipper role has no read, list, de
 | Component | Linux | Windows |
 |---|---|---|
 | AWS CLI v2 | unzip + `./aws/install -i ~/aws-cli -b ~/bin` works without root; or the usual `/usr/local` install | the MSI/zip you already planned |
-| `aws_signing_helper` | one binary, copy to `/usr/local/bin` | one `.exe`, copy to `C:\Program Files\AWS` |
-| Certificate + key | `/etc/db-logs/host.crt`, `host.key` (`root:dblogs 0640`) | files under `C:\ProgramData\dblogs\pki` with an ACL for the SQL Agent account only, or the user certificate store |
+| `aws_signing_helper` | one binary, copy to `/usr/local/bin` | one `.exe`, copy to `C:\Program Files\Amazon` |
+| Certificate + key | `/etc/db-logs/certificate.pem`, `private_key.pem` (`root:dblogs 0640`) | files in `C:\ProgramData\AWS\certs` with an ACL for the SQL Agent account only, or the user certificate store |
 
 Download `aws_signing_helper` from the AWS Roles Anywhere documentation page ("credential helper") and
 verify the checksum/signature published there before copying it to hosts.
