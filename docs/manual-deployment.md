@@ -13,17 +13,42 @@ certificate material DevOps provided. Do the Linux and Windows parts independent
 | Item | Example / note |
 |---|---|
 | Host certificate (PEM) | CN **must equal** the host name: `hostname -s` on Linux, `%COMPUTERNAME%` on Windows |
-| Private key (PEM) | called "key" / "signing_key" in the hand-over. See the note below |
+| Private key (PEM) and its **passphrase** | the key is encrypted; see "Encrypted private key" below |
 | Chain / intermediates (PEM) | CA certificate(s) that sign the host certificate |
 | Trust anchor ARN, profile ARN, role ARN | Roles Anywhere values |
 | Audit bucket name, heartbeat bucket name, region | `tap-sec-database-audit-logs`, ... |
 | KMS key ARN | the bucket key; the role needs `kms:GenerateDataKey` and `kms:Encrypt` on it |
 | `aws_signing_helper` binary (Linux and Windows) and AWS CLI v2 | download from AWS; verify the published checksum |
 
-Note on "signing_key": I assumed this is the host's **private key** that signs the Roles Anywhere request
-(the helper's `--private-key`). If it is instead the `aws_signing_helper` binary, use it as that binary.
-If you got a `.pfx`/`.p12`, convert it first (`openssl pkcs12 ...`), or use the Windows certificate-store
-variant in `docs/roles-anywhere.md`.
+### Encrypted private key (you have the key and its passphrase)
+
+`aws_signing_helper` accepts the key in these forms. Check which one you have with `head -1 host.key`:
+
+| First line | Meaning | What to do |
+|---|---|---|
+| `-----BEGIN ENCRYPTED PRIVATE KEY-----` | PKCS#8, encrypted | usable with `--pkcs8-password`, or decrypt (option 1) |
+| `-----BEGIN RSA PRIVATE KEY-----` or `BEGIN EC PRIVATE KEY` with `Proc-Type: 4,ENCRYPTED` | traditional OpenSSL encryption | **not supported by the helper**: convert with option 1 |
+| `-----BEGIN PRIVATE KEY-----` | not encrypted | nothing to do |
+
+The shipper runs unattended every minute, so the node must be able to use the key without a human typing the
+passphrase. Choose one option and agree it with security:
+
+1. **Decrypt once into an unencrypted PKCS#8 key and protect it with file permissions/ACLs (recommended).**
+   The passphrase is typed once and never stored on the node. Run on the node as root/admin, then delete the
+   encrypted original (keep it in the vault):
+   ```
+   openssl pkcs8 -topk8 -nocrypt -in host.key.enc -out host.key      # asks for the passphrase
+   ```
+   Keep `host.key` readable only by the service account (steps A4 / B4). On Windows without openssl, do this on
+   any machine that has it and transfer `host.key` securely.
+2. **Keep the key encrypted and give the helper the passphrase.** Append `--pkcs8-password <passphrase>` to the
+   `credential_process` line of `aws_config`. Downsides: the passphrase sits in plain text in `aws_config` (so
+   that file is as sensitive as the key, with little real gain), and it is visible in the process list while the
+   helper runs. If you use this, protect `aws_config` exactly like the key (`0640 root:dblogs` / ACL for the
+   service account only). Never put the passphrase in the repo, a ticket or chat.
+
+If you got a `.pfx`/`.p12` instead, use the Windows certificate-store variant in `docs/roles-anywhere.md`, or
+convert it with `openssl pkcs12 -nodes`.
 
 **Check with DevOps before starting** (a wrong role is the most likely reason the first test fails):
 
@@ -69,7 +94,7 @@ From a checkout/copy of this repo on the node:
 - [ ] Copy the files from DevOps:
   ```
   /etc/db-logs/host.crt      certificate
-  /etc/db-logs/host.key      private key (the "signing_key")
+  /etc/db-logs/host.key      private key (unencrypted PKCS#8 after option 1 in section 0)
   /etc/db-logs/chain.crt     chain / intermediates
   ```
 - [ ] Permissions: `sudo chown root:dblogs /etc/db-logs/* && sudo chmod 0640 /etc/db-logs/host.key /etc/db-logs/host.crt /etc/db-logs/chain.crt`
@@ -81,7 +106,7 @@ From a checkout/copy of this repo on the node:
 - [ ] CN equals the host name: `openssl x509 -in /etc/db-logs/host.crt -noout -subject` vs `hostname -s`
 - [ ] Not expired: `openssl x509 -in /etc/db-logs/host.crt -noout -enddate`; note the date for the rotation calendar
 - [ ] The chain verifies: `openssl verify -CAfile /etc/db-logs/chain.crt /etc/db-logs/host.crt` prints `OK`
-- [ ] Key is PEM (`-----BEGIN PRIVATE KEY-----` or `... EC PRIVATE KEY`). If it is encrypted, the helper needs its password option (`--pkcs8-password`): ask DevOps for an unencrypted PKCS#8 key protected by file permissions instead.
+- [ ] Key format handled as described in "Encrypted private key" (section 0). After decrypting, `head -1 /etc/db-logs/host.key` shows `-----BEGIN PRIVATE KEY-----` and the encrypted original is removed from the node. With option 2, the openssl hash check above needs `-passin`.
 
 ### A5. Configure AWS
 - [ ] `sudo install -m 0640 -o root -g dblogs linux/aws_config.example /etc/db-logs/aws_config`, then edit:
@@ -167,7 +192,7 @@ with the real SQL Agent service account.
 - [ ] Copy from DevOps (over a secure channel, never email):
   ```
   C:\ProgramData\dblogs\pki\host.crt      certificate
-  C:\ProgramData\dblogs\pki\host.key      private key (the "signing_key")
+  C:\ProgramData\dblogs\pki\host.key      private key (unencrypted PKCS#8 after option 1 in section 0)
   C:\ProgramData\dblogs\pki\chain.crt     chain / intermediates
   ```
 - [ ] CN equals `%COMPUTERNAME%` (upper case): `certutil -dump C:\ProgramData\dblogs\pki\host.crt | findstr /i "Subject: NotAfter"`
@@ -175,7 +200,7 @@ with the real SQL Agent service account.
 - [ ] Chain valid: `certutil -verify -urlfetch C:\ProgramData\dblogs\pki\host.crt` (a private CA may report
       "revocation offline": acceptable only if DevOps confirms there is no CRL).
 - [ ] Key and certificate belong together (ask DevOps for the check, or run the same openssl commands as A4 on a machine that has openssl).
-- [ ] The key file is PEM. If DevOps gave a `.pfx`, use the certificate-store variant in `windows/aws_config.example` (Variant B) and import it as the service account.
+- [ ] The key is handled as described in "Encrypted private key" (section 0): decrypted to an unencrypted PKCS#8 key (on a machine with openssl), or `--pkcs8-password` in `aws_config`. The encrypted original and any copy in Downloads/temp folders are deleted afterwards. For a `.pfx`, use the certificate-store variant (`windows/aws_config.example`, Variant B) and import it as the service account.
 
 ### B5. Configure AWS
 - [ ] Copy `windows/aws_config.example` to `C:\ProgramData\dblogs\aws_config`, use **Variant A** (files), fill in
@@ -248,6 +273,7 @@ with the real SQL Agent service account.
 |---|---|
 | `sts get-caller-identity` AccessDenied / not authorized to `TagSession` | role trust policy is not the Roles Anywhere one (section 0) |
 | unable to verify certificate / invalid certificate | chain missing or wrong CA in the trust anchor; certificate expired |
+| helper reports a password/decrypt/format error | key is traditional-encrypted PEM or the passphrase is wrong: convert/decrypt (section 0) |
 | `AccessDenied` on `PutObject` | host name does not equal the certificate CN (the policy scopes by CN), or KMS permission missing |
 | `Checksum`/`Content-MD5` error on Object Lock bucket | an older AWS CLI or a proxy stripping headers: use AWS CLI v2 |
 | Linux WARN `tracked file vanished with N unshipped bytes` | log rotation compresses/moves too early (`delaycompress`) |
